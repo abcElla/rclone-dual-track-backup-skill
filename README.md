@@ -1,6 +1,10 @@
-# Rclone Dual-Track Backup Skill
+# rclone-dual-track-backup
 
-一套面向 Linux 开发 / GPU 训练服务器的 **双轨增量云端自动备份方案**，打包为标准 **Agent Skill**（兼容 Antigravity、Claude Code、Codex 等 AI 编程助手），同时也支持作为独立脚本直接部署。
+面向 Linux 开发 / GPU 训练服务器的 **双轨增量云端自动备份工具**（`rclone` 独立运维脚本，一键安装 / 巡检 / 卸载），同时根目录内置 [SKILL.md](SKILL.md)，可直接作为 AI Agent（Antigravity / Claude Code / Codex 等）的 Skill 使用。
+
+> Lightweight dual-track incremental cloud backup tool for Linux/GPU servers (`rclone` realtime code watcher + periodic safe large-file sync), usable both standalone via CLI scripts and as an Agent Skill.
+
+---
 
 ## 为什么需要双轨备份？
 
@@ -31,74 +35,114 @@ flowchart LR
 - **删本地不删云端**：默认全部使用 `rclone copy`（只增改、不删除），服务器硬盘空间不足时可以安心清理本地旧实验而不影响云端备份。
 - **支持任意 rclone 网盘**：Google Drive、OneDrive、Dropbox、S3、阿里云 OSS 等通用。
 
+---
+
 ## 项目结构
 
 ```text
 rclone-dual-track-backup-skill/
 ├── README.md
+├── SKILL.md                      # AI Agent Skill 入口
 ├── LICENSE
 ├── .gitignore
-└── skills/
-    └── rclone-dual-track-backup/
-        ├── SKILL.md                      # Agent Skill 主指令
-        ├── scripts/
-        │   ├── sync_to_remote.sh         # 核心增量同步脚本（可单独手动调用）
-        │   ├── cron_sync.sh              # 轨道 2：定时 & 重连触发入口
-        │   └── autosync_daemon.py        # 轨道 1：轻量代码实时守护进程
-        ├── examples/
-        │   └── backup.env.example        # 统一配置模板
-        └── references/
-            └── troubleshooting.md        # 无浏览器 SSH OAuth、MD5 排错、云端缓存清理
+├── scripts/
+│   ├── install.sh                # 一键安装：部署脚本、生成 backup.env、配置 crontab、启动守护进程
+│   ├── status.sh                 # 一键只读巡检：检查进程、代理、crontab 与最近日志
+│   ├── uninstall.sh              # 一键卸载：清理 crontab 托管块并停止守护进程（不删数据）
+│   ├── sync_to_remote.sh         # 核心增量同步脚本（可单独手动调用）
+│   ├── cron_sync.sh              # 轨道 2：定时 & 重连触发入口
+│   └── autosync_daemon.py        # 轨道 1：轻量代码实时守护进程
+├── examples/
+│   └── backup.env.example        # 配置模板参考
+└── references/
+    └── troubleshooting.md        # 无浏览器 SSH OAuth、MD5 排错、云端缓存清理
 ```
 
 ---
 
-## 用法一：作为 Agent Skill 安装（推荐）
+## 快速开始（独立工具用法）
 
-将 `skills/rclone-dual-track-backup` 复制到你的 Agent Skill 目录即可：
+### 1. 一键安装与启动
 
-- **Antigravity（项目级）**：复制到 `<your-repo>/.agents/skills/rclone-dual-track-backup/`
-- **Antigravity（全局）**：复制到 `~/.gemini/config/skills/rclone-dual-track-backup/`
-- **Claude Code / Codex 等**：复制到对应工具的 `skills/` 目录
+```bash
+git clone https://github.com/abcElla/rclone-dual-track-backup-skill.git
+cd rclone-dual-track-backup-skill
 
-安装后直接对你的 AI 助手说：
-> “帮我用 rclone-dual-track-backup 给当前服务器配置双轨自动备份到 Google Drive”
+# 先预览部署计划（不修改任何文件）
+bash scripts/install.sh \
+  --src /path/to/your/workspace \
+  --remote gdrive:ServerBackup \
+  --proxy 127.0.0.1:17890 \
+  --watch-dirs "src,tools,scripts,docs" \
+  --dry-run
 
-AI 会自动引导你确认网盘路径、代理模式、排除目录和静默期，完成部署并做端到端 `--dry-run` 与实时同步验证。
+# 确认无误后正式安装（直连网盘可省略 --proxy）
+bash scripts/install.sh \
+  --src /path/to/your/workspace \
+  --remote gdrive:ServerBackup \
+  --proxy 127.0.0.1:17890 \
+  --watch-dirs "src,tools,scripts,docs"
+```
+
+安装完成后，建议先用演练模式确认同步范围：
+```bash
+~/.local/share/rclone-dual-track-backup/sync_to_remote.sh -n
+```
+
+### 2. 一键巡检状态与日志
+
+```bash
+bash scripts/status.sh
+```
+
+### 3. 卸载与还原
+
+```bash
+# 移除 crontab 托管块并停止守护进程（不删任何本地/云端数据）
+bash scripts/uninstall.sh
+
+# 如需连同部署目录一并删除
+bash scripts/uninstall.sh --purge-dir
+```
 
 ---
 
-## 用法二：手动独立部署
+## 作为 Agent Skill 使用
 
-1. 复制脚本与配置模板到目标目录：
-   ```bash
-   cp skills/rclone-dual-track-backup/scripts/* /path/to/your/workspace/
-   cp skills/rclone-dual-track-backup/examples/backup.env.example /path/to/your/workspace/backup.env
-   chmod +x /path/to/your/workspace/{sync_to_remote.sh,cron_sync.sh,autosync_daemon.py}
-   ```
-2. 编辑 `backup.env`，填写 `SRC_ROOT`、`REMOTE_ROOT`、代理配置、`WATCH_DIRS` 与 `EXCLUDES_CSV`。
-3. 先演练确认：
-   ```bash
-   cd /path/to/your/workspace
-   ./sync_to_remote.sh -n
-   ```
-4. 配置用户级 `crontab`（`crontab -e`）：
-   ```cron
-   */30 * * * * /path/to/your/workspace/cron_sync.sh --reason cron >/dev/null 2>&1
-   @reboot /usr/bin/python3 /path/to/your/workspace/autosync_daemon.py --ensure-running >/dev/null 2>&1
-   */5 * * * * /usr/bin/python3 /path/to/your/workspace/autosync_daemon.py --ensure-running >/dev/null 2>&1
-   ```
-5. 立即启动守护进程并查看日志：
-   ```bash
-   python3 /path/to/your/workspace/autosync_daemon.py --ensure-running
-   tail -f /tmp/gdrive_watch.log
-   tail -f /tmp/gdrive_cron.log
-   ```
+本仓库根目录包含标准 [SKILL.md](SKILL.md)，直接软链或复制到你的 Agent Skills 目录即可（兼容 Antigravity、Claude Code、Codex 等）：
+
+```bash
+mkdir -p ~/.gemini/config/skills
+ln -s "$(pwd)" ~/.gemini/config/skills/rclone-dual-track-backup
+```
+
+加载后直接对 AI 助手说：
+> “帮我用 rclone-dual-track-backup 给当前服务器配置双轨自动备份到 Google Drive”
+
+AI 会自动确认你的网盘路径、代理模式、监控目录与排除规则，调用 `scripts/install.sh` 完成部署，并用 `scripts/status.sh` 与 `--dry-run` 做端到端验证。
+
+---
+
+## 参数说明（`scripts/install.sh`）
+
+| 参数 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `--src <dir>` | *(必填)* | 需要备份的本地目录 |
+| `--remote <remote:path>` | *(必填)* | `rclone` 远端路径（如 `gdrive:ServerBackup`） |
+| `--install-dir <dir>` | `~/.local/share/rclone-dual-track-backup` | 脚本与 `backup.env` 部署目录 |
+| `--proxy <host:port>` | 空（直连） | 可选代理地址（如 `127.0.0.1:17890`） |
+| `--watch-dirs <csv>` | `src,tools,scripts,docs` | 轨道 1 递归监控的轻量代码/文档目录 |
+| `--watch-shallow <csv>` | `.` | 轨道 1 仅监控顶层文件的目录 |
+| `--cron <expr>` | `*/30 * * * *` | 轨道 2 定时周期 |
+| `--min-age <duration>` | `10m` | 跳过最近修改中的大文件，防 MD5 冲突 |
+| `--no-cron` | 关 | 不写入 `crontab` |
+| `--dry-run` | 关 | 仅预览，不做任何修改 |
 
 ## 安全提示
 
-- 请勿将包含个人路径或私密配置的 `backup.env` 提交到公开 GitHub 仓库（`.gitignore` 已默认忽略 `backup.env`）。
-- 删除本地大文件释放硬盘前，建议先确认 `/tmp/gdrive_cron.log` 中已完成最近一次同步，或手动运行 `./sync_to_remote.sh <subdir>` 补传后再删除本地文件。
+- `backup.env` 默认权限为 `600` 且已被 `.gitignore` 忽略，请勿提交到公开仓库。
+- 删除本地大文件释放硬盘前，建议先通过 `bash scripts/status.sh` 确认最近一次同步已完成，或手动执行 `sync_to_remote.sh <subdir>` 补传后再删除本地文件。
+- 无浏览器服务器配置 OAuth、MD5 排错等详见 [references/troubleshooting.md](references/troubleshooting.md)。
 
 ## License
 
